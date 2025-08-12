@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Forest Survival — Offline</title>
+<style>
+  :root{
+    --bg:#0b1a12;
+    --panel: rgba(0,0,0,0.45);
+    --accent:#ffd166;
+    --danger:#ff6b6b;
+    --safe:#6ee7b7;
+  }
+  html,body{height:100%; margin:0; font-family:Inter,system-ui,Segoe UI,Roboto,Arial;}
+  #gameWrap{display:flex; align-items:center; justify-content:center; height:100vh; background:linear-gradient(180deg,#08120b, #0b2a1b); padding:12px; box-sizing:border-box;}
+  canvas{border-radius:14px; box-shadow:0 12px 40px rgba(0,0,0,0.6); background:linear-gradient(#0b1a12,#082114);}
+  .ui {
+    position: absolute; top:18px; left:18px; color:#fff; z-index:10;
+    background:var(--panel); padding:10px 12px; border-radius:10px; backdrop-filter: blur(4px);
+  }
+  .ui .row{display:flex; gap:10px; align-items:center;}
+  .hud { position:absolute; right:18px; top:18px; z-index:10; color:#fff; background:var(--panel); padding:10px 12px; border-radius:10px;}
+  .btn { background: rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.06); color:#fff; padding:6px 10px; border-radius:8px; cursor:pointer; }
+  .centerPanel { position:absolute; left:50%; transform:translateX(-50%); bottom:18px; z-index:10; display:flex; gap:8px; }
+  .touch-btn { width:56px; height:56px; border-radius:10px; background:rgba(255,255,255,0.04); display:flex; align-items:center; justify-content:center; color:#fff; font-weight:700; user-select:none; }
+  .controls { display:flex; gap:8px; align-items:center; }
+  .small { font-size:12px; opacity:0.9; }
+  .title { font-weight:700; font-size:18px; letter-spacing:0.6px; color:var(--accent); margin-bottom:6px; }
+  footer { position:absolute; left:18px; bottom:18px; color:rgba(255,255,255,0.7); font-size:12px; z-index:10; }
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <canvas id="game" width="960" height="640"></canvas>
+
+  <div class="ui" id="menu">
+    <div class="title">Forest Survival (Offline)</div>
+    <div class="row small">Move: WASD / ←↑→↓ • Sprint: SHIFT • Pause: P</div>
+    <div style="margin-top:8px; display:flex; gap:8px;">
+      <button class="btn" id="startBtn">Start Game</button>
+      <button class="btn" id="restartBtn">Restart</button>
+      <button class="btn" id="muteBtn">Mute</button>
+    </div>
+  </div>
+
+  <div class="hud" id="hud" style="display:none;">
+    <div style="font-weight:700; color:var(--accent);">Player</div>
+    <div style="margin-top:6px;">HP: <span id="hpText">100</span> / <span id="hpMax">100</span></div>
+    <div style="margin-top:6px;">Stamina: <span id="stText">100</span></div>
+    <div style="margin-top:6px;">Score: <span id="score">0</span></div>
+  </div>
+
+  <div class="centerPanel" id="touchControls" style="display:none;">
+    <div class="controls">
+      <div class="touch-btn" id="leftBtn">◀</div>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <div class="touch-btn" id="upBtn">▲</div>
+        <div class="touch-btn" id="downBtn">▼</div>
+      </div>
+      <div class="touch-btn" id="rightBtn">▶</div>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:8px;">
+      <div class="touch-btn" id="sprintBtn" style="background:rgba(255,209,102,0.12);">🏃</div>
+      <div class="touch-btn" id="pickupBtn">✦</div>
+    </div>
+  </div>
+
+  <footer>Made with ♥ — Offline Canvas Game</footer>
+</div>
+
+<script>
+/*
+  Forest Survival — single file offline game
+  - Procedural graphics using canvas
+  - Modular, commented, and easy to extend
+*/
+
+// ----- Utility helpers -----
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+const rand = (a,b)=> a + Math.random()*(b-a);
+const floor = Math.floor;
+
+// ----- Canvas setup -----
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d', {alpha:false});
+let W = canvas.width, H = canvas.height;
+function resizeCanvas(){
+  // center canvas in viewport but keep internal resolution fixed for pixel crispness
+  const scale = Math.min((window.innerWidth-40)/W, (window.innerHeight-40)/H, 1.25);
+  canvas.style.width = Math.round(W*scale) + 'px';
+  canvas.style.height = Math.round(H*scale) + 'px';
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// ----- Game state -----
+let running=false, paused=false, muted=false;
+let keys = {};
+let score = 0;
+let time = 0; // seconds
+const map = { w:2000, h:1200, tile:64 }; // world size
+const camera = { x:0, y:0, w:W, h:H };
+
+// ----- Entities -----
+class Player {
+  constructor(){
+    this.x = map.w/2;
+    this.y = map.h/2;
+    this.radius = 14;
+    this.speed = 0;
+    this.dirX = 0; this.dirY = 0;
+    this.maxHP = 100; this.hp = 100;
+    this.maxStamina = 100; this.stamina = 100;
+    this.score = 0;
+    this.color = '#8ee4af';
+  }
+  update(dt){
+    const acc=0.0028;
+    const friction=0.88;
+    let inputX = (keys['d']||keys['ArrowRight']) - (keys['a']||keys['ArrowLeft']);
+    let inputY = (keys['s']||keys['ArrowDown']) - (keys['w']||keys['ArrowUp']);
+    const sprint = (keys['Shift']||keys['shift']) || touchControls.sprint;
+    const inputMag = Math.hypot(inputX,inputY);
+    if(inputMag>0.001){
+      this.dirX += (inputX/inputMag - this.dirX) * (acc*60*dt);
+      this.dirY += (inputY/inputMag - this.dirY) * (acc*60*dt);
+    } else {
+      this.dirX *= 0.85; this.dirY *= 0.85;
+    }
+
+    let walkSpeed = 160;
+    let runMultiplier = sprint && this.stamina>5 ? 1.9 : 1;
+    let targetSpeed = walkSpeed * runMultiplier;
+    // reduce stamina if sprinting
+    if(sprint && inputMag>0.5 && this.stamina>0){ this.stamina = clamp(this.stamina - 30*dt, 0, this.maxStamina); }
+    else { this.stamina = clamp(this.stamina + 18*dt, 0, this.maxStamina); }
+
+    this.speed += (targetSpeed - this.speed) * (0.06*60*dt);
+    // min speed smoothing
+    const vx = this.dirX * this.speed;
+    const vy = this.dirY * this.speed;
+    this.x = clamp(this.x + vx * dt, 10, map.w-10);
+    this.y = clamp(this.y + vy * dt, 10, map.h-10);
+
+    // camera follows
+    camera.x = clamp(this.x - W/2, 0, map.w-W);
+    camera.y = clamp(this.y - H/2, 0, map.h-H);
+  }
+  draw(ctx){
+    // body glow
+    ctx.save();
+    ctx.translate(this.x - camera.x, this.y - camera.y);
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.ellipse(0, this.radius+6, this.radius*1.6, this.radius*0.6, 0, 0, Math.PI*2); ctx.fill();
+    // body
+    const grad = ctx.createLinearGradient(-this.radius,-this.radius,this.radius,this.radius);
+    grad.addColorStop(0, '#6ee7b7'); grad.addColorStop(1, '#2a9d8f');
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(0,0,this.radius,0,Math.PI*2); ctx.fill();
+    // face/simple eyes
+    ctx.fillStyle = '#073b3a'; ctx.beginPath(); ctx.arc(-5,-2,3,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(5,-2,3,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+class Enemy {
+  constructor(x,y){
+    this.x=x; this.y=y; this.r=16;
+    this.speed = 70 + Math.random()*40;
+    this.angle = 0;
+    this.color = '#ff6b6b';
+    this.hp = 40;
+  }
+  update(dt, player){
+    const dx = player.x - this.x, dy = player.y - this.y;
+    const d = Math.hypot(dx,dy);
+    if(d>1){
+      this.x += (dx/d) * this.speed * dt;
+      this.y += (dy/d) * this.speed * dt;
+    }
+    // simple attack if overlap
+    if(d < this.r + player.radius){
+      // damage player over time
+      player.hp = clamp(player.hp - 20*dt, 0, player.maxHP);
+    }
+  }
+  draw(ctx){
+    ctx.save();
+    ctx.translate(this.x-camera.x,this.y-camera.y);
+    // shadow
+    ctx.fillStyle='rgba(0,0,0,0.32)';
+    ctx.beginPath(); ctx.ellipse(0,this.r+6,this.r*1.6,this.r*0.6,0,0,Math.PI*2); ctx.fill();
+    // body
+    ctx.fillStyle=this.color;
+    ctx.beginPath(); ctx.arc(0,0,this.r,0,Math.PI*2); ctx.fill();
+    // eyes
+    ctx.fillStyle='#330000'; ctx.beginPath(); ctx.arc(-5,-3,3,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(5,-3,3,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+class Pickup {
+  constructor(x,y,type){
+    this.x=x; this.y=y; this.type=type; // 'food' or 'berry'
+    this.radius = (type==='food')?10:6;
+    this.col = type==='food' ? '#ffd166' : '#9b5de5';
+  }
+  draw(ctx){
+    ctx.save(); ctx.translate(this.x-camera.x,this.y-camera.y);
+    // slight bob
+    const bob = Math.sin((this.x+this.y+time*30)/20)*4;
+    ctx.beginPath();
+    if(this.type==='food'){
+      ctx.fillStyle=this.col;
+      ctx.rect(-8, -6+bob, 16, 12);
+      ctx.fill();
+      ctx.fillStyle='#7f4f00'; ctx.fillRect(-6, -6+bob, 12, 4);
+    } else {
+      ctx.fillStyle=this.col;
+      ctx.beginPath(); ctx.ellipse(0,bob,6,8,0,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#3f2b7f'; ctx.beginPath(); ctx.ellipse(0,bob-3,2,3,0,0,Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+// ----- World generation -----
+const trees = [];
+const pickups = [];
+const enemies = [];
+function generateWorld(){
+  trees.length=0; pickups.length=0; enemies.length=0;
+  // scatter trees
+  const tcount = 220;
+  for(let i=0;i<tcount;i++){
+    trees.push({
+      x: rand(50,map.w-50),
+      y: rand(50,map.h-50),
+      size: rand(28,60),
+      hue: rand(100,140)
+    });
+  }
+  // scatter pickups
+  for(let i=0;i<18;i++){
+    pickups.push(new Pickup(rand(80,map.w-80), rand(80,map.h-80), Math.random()>0.45 ? 'food' : 'berry'));
+  }
+  // enemies
+  for(let i=0;i<4;i++){
+    enemies.push(new Enemy(rand(80,map.w-80), rand(80,map.h-80)));
+  }
+}
+
+// ----- Player instance -----
+const player = new Player();
+
+// ----- Touch controls state -----
+const touchControls = { left:false, right:false, up:false, down:false, sprint:false, pickup:false };
+function attachTouchButtons(){
+  const show = ('ontouchstart' in window) || navigator.maxTouchPoints>0;
+  const tc = document.getElementById('touchControls');
+  if(show){ tc.style.display='flex'; document.getElementById('hud').style.display='block'; }
+  else tc.style.display='none';
+
+  const mapBtn = (id, key) => {
+    const el = document.getElementById(id);
+    if(!el) return;
+    el.addEventListener('touchstart', e=>{ e.preventDefault(); touchControls[key]=true; }, {passive:false});
+    el.addEventListener('touchend', e=>{ e.preventDefault(); touchControls[key]=false; }, {passive:false});
+    el.addEventListener('mousedown', e=>{ e.preventDefault(); touchControls[key]=true; });
+    el.addEventListener('mouseup', e=>{ e.preventDefault(); touchControls[key]=false; });
+    el.addEventListener('mouseleave', e=>{ e.preventDefault(); touchControls[key]=false; });
+  };
+  mapBtn('leftBtn','left'); mapBtn('rightBtn','right'); mapBtn('upBtn','up'); mapBtn('downBtn','down');
+  mapBtn('sprintBtn','sprint'); mapBtn('pickupBtn','pickup');
+}
+
+// ----- Input handling -----
+window.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if(e.key==='p' || e.key==='P') togglePause();
+  if(e.key==='m' || e.key==='M') toggleMute();
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// ----- UI buttons -----
+document.getElementById('startBtn').addEventListener('click', () => {
+  if(!running) startGame();
+});
+document.getElementById('restartBtn').addEventListener('click', () => {
+  restartGame();
+});
+document.getElementById('muteBtn').addEventListener('click', toggleMute);
+
+// ----- Start / Pause logic -----
+function startGame(){
+  generateWorld();
+  running = true; paused = false;
+  player.x = map.w/2; player.y = map.h/2;
+  player.hp = player.maxHP; player.stamina = player.maxStamina; score = 0; time = 0;
+  document.getElementById('hud').style.display='block';
+  attachTouchButtons();
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+}
+function restartGame(){ running=false; generateWorld(); player.hp = player.maxHP; player.stamina = player.maxStamina; score=0; time=0; paused=false; running=true; lastTime = performance.now(); requestAnimationFrame(loop); }
+function togglePause(){ paused = !paused; if(paused) drawPauseOverlay(); else lastTime = performance.now(); }
+function toggleMute(){ muted = !muted; document.getElementById('muteBtn').innerText = muted ? 'Unmute' : 'Mute'; }
+
+// ----- Rendering helpers -----
+function drawBackground(ctx){
+  // simple gradient + subtle noise-like foliage
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#0a2417'); g.addColorStop(1,'#072216');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+}
+
+function drawTrees(ctx){
+  // sort for pseudo depth by y
+  trees.sort((a,b)=>a.y-b.y);
+  for(const t of trees){
+    const sx = t.x - camera.x, sy = t.y - camera.y;
+    // only draw if near
+    if(sx < -80 || sx > W+80 || sy < -120 || sy > H+80) continue;
+    ctx.save();
+    ctx.translate(sx, sy);
+    // trunk
+    ctx.fillStyle = '#3b2f2f';
+    ctx.fillRect(-t.size*0.12, -t.size*0.1, t.size*0.24, t.size*0.8);
+    // leaves (three layered ovals)
+    for(let i=0;i<3;i++){
+      const r = t.size * (1.0 - i*0.22);
+      const y = -t.size*0.12 - i* (t.size*0.25);
+      ctx.beginPath();
+      ctx.fillStyle = `hsl(${t.hue + (i*6)}, 45%, ${30 + i*6}%)`;
+      ctx.ellipse(0, y, r, r*0.7, 0, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+// ----- World draw (grid / dirt) -----
+function drawGround(ctx){
+  // subtle tiled dirt
+  ctx.save();
+  ctx.fillStyle='#0f2a1f';
+  ctx.fillRect(0,0,W,H);
+
+  // procedural stones
+  for(let i=0;i<60;i++){
+    const gx = (i*47 + 23) % map.w;
+    const gy = (i*71 + 61) % map.h;
+    const sx = gx - camera.x, sy = gy - camera.y;
+    if(sx<-40 || sx>W+40 || sy<-40 || sy>H+40) continue;
+    ctx.fillStyle = 'rgba(0,0,0,0.04)';
+    ctx.beginPath(); ctx.ellipse(sx+10, sy+10, 10,6,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.02)';
+    ctx.beginPath(); ctx.ellipse(sx, sy, 6,4,0,0,Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ----- Game loop -----
+let lastTime = performance.now();
+function loop(now){
+  if(!running) return;
+  if(paused){ requestAnimationFrame(loop); return; }
+
+  const dt = Math.min(0.04, (now - lastTime) / 1000); // clamp dt
+  lastTime = now;
+  time += dt;
+
+  // update controls mapping for keyboard + touch hybrid
+  if(touchControls.left) { keys['a'] = true; } else if(!('a' in window)) keys['a'] = keys['a'];
+  // map simple touch to keys
+  if(touchControls.left) keys['a']=true; else if(!('a' in window)) keys['a']=false;
+  if(touchControls.right) keys['d']=true; else if(!('d' in window)) keys['d']=false;
+  if(touchControls.up) keys['w']=true; else if(!('w' in window)) keys['w']=false;
+  if(touchControls.down) keys['s']=true; else if(!('s' in window)) keys['s']=false;
+  if(touchControls.sprint) keys['Shift']=true; else keys['Shift']=keys['Shift'];
+
+  // update player using WASD or touch virtual input
+  // override movement direction if touch pressed
+  if(touchControls.left || touchControls.right || touchControls.up || touchControls.down){
+    // keep keys as set above
+  }
+
+  player.update(dt);
+
+  // update enemies
+  for(const e of enemies) e.update(dt, player);
+
+  // pickups collision
+  for(let i = pickups.length-1; i>=0; i--){
+    const p = pickups[i];
+    const d = Math.hypot(player.x - p.x, player.y - p.y);
+    if(d < player.radius + p.radius + 6){
+      // collect
+      if(p.type==='food'){ player.hp = clamp(player.hp + 28, 0, player.maxHP); score += 12; }
+      else { player.stamina = clamp(player.stamina + 32, 0, player.maxStamina); score += 6; }
+      pickups.splice(i,1);
+      // spawn a small particle of points (not implemented heavy)
+    }
+  }
+
+  // enemies generation over time
+  if(Math.random() < 0.004){
+    enemies.push(new Enemy(rand(40,map.w-40), rand(40,map.h-40)));
+  }
+
+  // respawn pickups occasionally
+  if(Math.random() < 0.008 && pickups.length<30){
+    pickups.push(new Pickup(rand(80,map.w-80), rand(80,map.h-80), Math.random()>0.45 ? 'food' : 'berry'));
+  }
+
+  // player death
+  if(player.hp <= 0){
+    running = false;
+    drawGameOver();
+    return;
+  }
+
+  // draw
+  render();
+
+  // update HUD
+  document.getElementById('hpText').innerText = Math.round(player.hp);
+  document.getElementById('hpMax').innerText = player.maxHP;
+  document.getElementById('stText').innerText = Math.round(player.stamina);
+  document.getElementById('score').innerText = score;
+
+  requestAnimationFrame(loop);
+}
+
+// ----- Render function -----
+function render(){
+  // clear
+  drawBackground(ctx);
+
+  // draw ground relative to camera
+  ctx.save();
+  ctx.translate(-camera.x, -camera.y);
+  drawGround(ctx);
+  // draw map bounds (subtle)
+  ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+  ctx.strokeRect(0,0,map.w,map.h);
+
+  // world elements
+  // items
+  for(const p of pickups) p.draw(ctx);
+  // trees (depth)
+  drawTrees(ctx);
+
+  // enemies slightly above trees (so they overlap)
+  for(const e of enemies) e.draw(ctx);
+
+  // player on top
+  player.draw(ctx);
+
+  ctx.restore();
+
+  // overlay: day/night
+  const dayProgress = (time / 60) % 1; // every 60s cycle
+  const nightAlpha = 0.35 * Math.abs(Math.cos(dayProgress * Math.PI * 2));
+  ctx.fillStyle = `rgba(5,10,18,${nightAlpha})`;
+  ctx.fillRect(0,0,W,H);
+
+  // vignette
+  const vg = ctx.createRadialGradient(W/2,H/2,W*0.3,W/2,H/2,W*0.9);
+  vg.addColorStop(0,'rgba(0,0,0,0.0)');
+  vg.addColorStop(1,'rgba(0,0,0,0.22)');
+  ctx.fillStyle = vg; ctx.fillRect(0,0,W,H);
+
+  // HUD (draw crosshair or pointer)
+  ctx.save();
+  ctx.fillStyle='#ffffff';
+  ctx.globalAlpha = 0.06;
+  ctx.fillRect(12,12,110,58);
+  ctx.globalAlpha = 1.0;
+  ctx.restore();
+
+  // mini compass/time
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.fillRect(W-170,12,154,58);
+  ctx.fillStyle = '#fff'; ctx.font = '14px system-ui';
+  ctx.fillText('Time: ' + Math.floor(time) + 's', W-160, 34);
+  ctx.fillText('Enemies: ' + enemies.length, W-160, 54);
+  ctx.restore();
+}
+
+// ----- Overlays -----
+function drawPauseOverlay(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = '#fff'; ctx.font = '32px system-ui'; ctx.textAlign='center';
+  ctx.fillText('PAUSED', W/2, H/2 - 12);
+  ctx.font = '14px system-ui'; ctx.fillText('Press P to resume', W/2, H/2 + 18);
+  ctx.restore();
+}
+
+function drawGameOver(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = '#ffdddd'; ctx.font = '40px system-ui'; ctx.textAlign='center';
+  ctx.fillText('You Died', W/2, H/2 - 30);
+  ctx.fillStyle = '#fff'; ctx.font = '18px system-ui';
+  ctx.fillText('Score: ' + score, W/2, H/2);
+  ctx.fillText('Click Restart to try again', W/2, H/2 + 36);
+  ctx.restore();
+}
+
+// ----- Start listening for start if desired -----
+document.getElementById('startBtn').innerText = 'Start Game';
+document.getElementById('restartBtn').innerText = 'Restart';
+
+// quick guide: WASD controls + shift to sprint
+// initialize world for preview
+generateWorld();
+attachTouchButtons();
+render();
+
+</script>
+</body>
+</html>
